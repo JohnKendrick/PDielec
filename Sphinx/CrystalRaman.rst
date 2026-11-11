@@ -401,11 +401,23 @@ alternatives for solving the optical propagation problem.
    The implemented geometry estimate uses
    :math:`n=\sqrt{\max(\operatorname{Tr}(\varepsilon_\infty)/3,1)}` and
    :math:`\sin\theta_{int}=\sin\theta_{ext}/n`, assuming an air launch medium.
-   It subtracts unit optical directions, omitting the finite Stokes/laser
-   magnitude ratio. It supplies one direction for the layer's NAC calculation,
-   while the Raman overlap retains the full optical fields. This approximation
-   can return the TO fallback for collinear forward collection; that fallback
-   is not evidence that the physical finite-shift momentum vanishes.
+   It retains unequal photon magnitudes even with a common refractive index:
+
+   .. math::
+
+      \widetilde{\mathbf q}_m=n\left(\hat{\mathbf k}_L-r_m\hat{\mathbf k}_{S,out}\right),
+      \qquad r_m=(\nu_L-\nu_m^{input})/\nu_L.
+
+   Each sorted branch uses its corresponding input mode frequency to estimate
+   the direction and retains that sorted NAC branch from the resulting full
+   eigensystem. Linewidth and selection follow its dominant TO overlap. This
+   is a one-pass approximation, without frequency-direction iteration or branch
+   tracking through crossings. Finite-shift collinear forward scattering has a
+   nonzero transfer along the ray and does not automatically fall back to TO.
+   Invalid Stokes seeds and reduced transfer norms below :math:`10^{-8}` retain
+   their TO entries. The Raman overlap retains the full optical fields.
+   A complete forward phonon-polariton response is outside this electrostatic
+   NAC model.
 
 **Dominant mode — dominant Berreman eigenmode** (GUI label: *Dominant mode* or *Dominant mode (EO)*)
    Instead of the macroscopic Snell's-law estimate, the phonon wavevector direction is
@@ -422,8 +434,8 @@ alternatives for solving the optical propagation problem.
       :label: eq-crystal-raman-dominant-q
 
       \mathbf{q}_{ph} \propto
-      \begin{pmatrix}\zeta_L - \zeta_S \\ 0 \\ q_{z,L} - q_{z,S}\end{pmatrix}
-      \quad\text{(backscattering: } \zeta_L-\zeta_S,\; q_{z,L}+q_{z,S}\text{)}
+      \begin{pmatrix}\zeta_L - r_m\zeta_S \\ 0 \\ q_{z,L} - r_m q_{z,S}\end{pmatrix}
+      \quad\text{(backscattering: } \zeta_L-r_m\zeta_S,\; q_{z,L}+r_m q_{z,S}\text{)}
 
    where :math:`\zeta = n\sin\theta` is the in-plane reduced wavevector component.
    This accounts for optical anisotropy and birefringence that are neglected by the
@@ -432,9 +444,11 @@ alternatives for solving the optical propagation problem.
    as above. The implementation selects the transmitted-p or transmitted-s
    eigenvalue by incident polarization; it does not maximize modal field
    strength. Both solves use the original stack and its superstrate index.
-   This is an equal-frequency directional estimate, not the per-branch finite
-   Stokes momentum used by *Modal pairs*. General anisotropic outgoing-channel
-   tracking is not supplied by this approximation.
+   Optical indices and eigenmodes are evaluated at the laser frequency,
+   while photon magnitudes retain the per-branch ratio :math:`r_m` defined above.
+   Sorted-branch association and the one-pass frequency policy are the same as
+   for the Snell estimate. General anisotropic outgoing-channel tracking is not
+   supplied by this approximation.
 
 **Modal pairs — per Berreman q-channel-pair NAC** (GUI label: *Modal pairs* or *Modal pairs (EO)*)
    This level decomposes the incident and reciprocal scattered fields into Berreman

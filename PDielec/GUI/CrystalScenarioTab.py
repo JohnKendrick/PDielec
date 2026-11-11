@@ -66,6 +66,7 @@ from PDielec.LayeredRamanCalculator import (
 from PDielec.Materials import MaterialsDataBase
 from PDielec.NACDiagnostics import compute_nac_direction_diagnostics
 from PDielec.RamanGeometry import resolve_collection_angle
+from PDielec.RamanSpectrum import valid_stokes_mode, validate_laser_frequency
 
 logger = logging.getLogger(__name__)
 thickness_conversion_factors = {"ang":1.0E-10, "nm":1.0E-9, "um":1.0E-6, "mm":1.0E-3, "cm":1.0E-2}
@@ -3149,15 +3150,59 @@ class CrystalScenarioTab(ScenarioTab):
             return_mode_map=return_mode_map,
         )
 
+    def _compute_nac_modes_photon_momenta(self, G_total, raman_tensors_physical,
+                                          frequencies_cm1, sigmas_cm1, k_laser, k_stokes,
+                                          eps_inf, laser_freq_cm1, modes_selected=None):
+        """Apply eq-layer-qph/qhat with finite Stokes momentum for each branch.
+
+        The optical vectors are in common laser-vacuum units, with the Stokes
+        vector specifying the physical outgoing ray at the laser frequency.
+        Optical indices are nondispersive here, but photon magnitudes are not.
+        Each sorted branch m uses the input frequency m to seed r = nu_S/nu_L;
+        the sorted NAC branch m is retained from that direction's eigensystem.
+        This preserves the complete branch list and its dominant-TO metadata.
+        It is a one-pass frequency estimate, not a self-consistent iteration or
+        eigenvector-overlap tracking through branch crossings.
+        """
+        validate_laser_frequency(laser_freq_cm1)
+        frequencies = np.asarray(frequencies_cm1, dtype=float).copy()
+        tensors = [np.array(tensor, dtype=complex, copy=True) for tensor in raman_tensors_physical]
+        sigmas = np.asarray(sigmas_cm1, dtype=float).copy()
+        selected = None if modes_selected is None else np.asarray(modes_selected, dtype=bool).copy()
+        responses = {}
+        for branch, frequency in enumerate(frequencies_cm1):
+            if not valid_stokes_mode(frequency, laser_freq_cm1):
+                continue
+            ratio = (laser_freq_cm1 - frequency) / laser_freq_cm1
+            q_lab = np.asarray(k_laser) - ratio * np.asarray(k_stokes)
+            q_norm = np.linalg.norm(q_lab)
+            if q_norm < 1.0e-8:
+                continue
+            q_crystal = G_total.T @ (q_lab / q_norm)
+            q_crystal /= np.linalg.norm(q_crystal)
+            key = tuple(np.round(q_crystal, 12))
+            if key not in responses:
+                responses[key] = self._compute_nac_dynamical_matrix(
+                    raman_tensors_physical, frequencies_cm1, sigmas_cm1,
+                    q_crystal, eps_inf, return_mode_map=True)
+            nac_freqs, nac_tensors, nac_sigmas, dominant_to = responses[key]
+            frequencies[branch] = nac_freqs[branch]
+            tensors[branch] = nac_tensors[branch]
+            sigmas[branch] = nac_sigmas[branch]
+            if selected is not None:
+                selected[branch] = _selection_for_nac_modes(modes_selected, dominant_to)[branch]
+        return frequencies, tensors, sigmas, selected
+
     def _compute_nac_modes_geometry(self, G_total, raman_tensors_physical, frequencies_cm1, sigmas_cm1,
                                      incident_angle_rad, scatter_angle_rad, collection_side,
-                                     modes_selected=None):
+                                     laser_freq_cm1, modes_selected=None):
         """Level 1: Compute NAC-corrected phonon modes using q from macroscopic scattering geometry.
 
         The phonon wavevector direction is determined from the Raman momentum transfer
         ``q_ph = k_L − k_S`` in the lab frame, where k_L and k_S are the incident and
         scattered beam directions refracted into the active layer by Snell's law using
-        the isotropic-average refractive index of that layer.
+        the isotropic-average refractive index of that layer. Optical indices are
+        nondispersive, while each branch retains its finite Stokes/laser ratio.
 
         Parameters
         ----------
@@ -3173,14 +3218,16 @@ class CrystalScenarioTab(ScenarioTab):
             Angle of incidence (from surface normal) in the superstrate, in radians.
         scatter_angle_rad : float
             Collection angle (from surface normal) in radians.
+        laser_freq_cm1 : float
+            Laser wavenumber; each input phonon frequency supplies its Stokes ratio.
         collection_side : str
             ``'superstrate'`` for backscattering; ``'substrate'`` for forward scattering.
 
         Returns
         -------
         nac_freqs : ndarray or None
-            NAC-corrected phonon frequencies in cm⁻¹, or None when ``|q_ph|`` is below
-            the threshold (forward-scattering: use TO phonons instead).
+            NAC-corrected phonon frequencies in cm⁻¹. Invalid Stokes seeds or
+            reduced transfer norms below 1e-8 retain their corresponding TO entry.
         nac_tensors : list or None
             NAC-corrected Raman tensors, or None.
         nac_sigmas : ndarray or None
@@ -3215,30 +3262,11 @@ class CrystalScenarioTab(ScenarioTab):
             # The signed scatter angle independently determines its x component.
             k_S_hat = np.array([sin_scat_int, 0.0, -cos_scat_int])
 
-        # Phonon momentum transfer q = k_L − k_S
-        q_ph = k_L_hat - k_S_hat
-        q_norm = np.linalg.norm(q_ph)
-        if q_norm < 1e-6:
-            # Near-zero momentum transfer: use bulk TO phonons
-            return None, None, None, None
-
-        q_hat_lab = q_ph / q_norm
-        # Rotate to crystal frame: G_total maps crystal→lab, G_total.T maps lab→crystal
-        q_hat_crystal = G_total.T @ q_hat_lab
-        q_c_norm = np.linalg.norm(q_hat_crystal)
-        if q_c_norm > 0.0:
-            q_hat_crystal /= q_c_norm
-
-        nac_freqs, nac_tensors, nac_sigmas, dominant_to_by_nac = self._compute_nac_dynamical_matrix(
-            raman_tensors_physical, frequencies_cm1, sigmas_cm1, q_hat_crystal, eps_inf,
-            return_mode_map=True,
-        )
-        return (
-            nac_freqs,
-            nac_tensors,
-            nac_sigmas,
-            _selection_for_nac_modes(modes_selected, dominant_to_by_nac),
-        )
+        # eq-layer-qph: k0S/k0L is mode dependent even for a common index.
+        return self._compute_nac_modes_photon_momenta(
+            G_total, raman_tensors_physical, frequencies_cm1, sigmas_cm1,
+            n_layer * k_L_hat, n_layer * k_S_hat, eps_inf, laser_freq_cm1,
+            modes_selected=modes_selected)
 
     def _compute_nac_modes_dominant(self, G_total, raman_tensors_physical, frequencies_cm1, sigmas_cm1,
                                      system, layer_idx, incident_angle_rad, scatter_angle_rad,
@@ -3253,6 +3281,8 @@ class CrystalScenarioTab(ScenarioTab):
         The GTM system is solved at the laser frequency to obtain the sorted eigenvalues
         ``layer.qs = [trans-p, trans-s, refl-p, refl-s]``, and the dominant transmitted
         mode is selected according to the incident polarisation (p → qs[0], s → qs[1]).
+        Optical indices are frozen at the laser frequency, but the momentum
+        difference retains the Stokes/laser magnitude ratio for each input branch.
 
         Parameters
         ----------
@@ -3311,36 +3341,14 @@ class CrystalScenarioTab(ScenarioTab):
         qs_S = float(np.real(active_layer.qs[dom_idx]))
         zeta_S_re = float(np.real(zeta_S))
 
-        # Phonon momentum transfer in reduced wavevector space (direction only)
-        if collection_side == "substrate":
-            # Forward: k_S also propagates in +z
-            q_dir = np.array([zeta_L_re - zeta_S_re, 0.0, qs_L - qs_S])
-        else:
-            # Backscattering: k_S travels in −z; its signed collection angle
-            # already carries the transverse direction.
-            q_dir = np.array([zeta_L_re - zeta_S_re, 0.0, qs_L + qs_S])
-
-        q_norm = np.linalg.norm(q_dir)
-        if q_norm < 1e-6:
-            return None, None, None, None
-
-        q_hat_lab = q_dir / q_norm
-        # Rotate to crystal frame
-        q_hat_crystal = G_total.T @ q_hat_lab
-        q_c_norm = np.linalg.norm(q_hat_crystal)
-        if q_c_norm > 0.0:
-            q_hat_crystal /= q_c_norm
-
-        nac_freqs, nac_tensors, nac_sigmas, dominant_to_by_nac = self._compute_nac_dynamical_matrix(
-            raman_tensors_physical, frequencies_cm1, sigmas_cm1, q_hat_crystal, eps_inf,
-            return_mode_map=True,
-        )
-        return (
-            nac_freqs,
-            nac_tensors,
-            nac_sigmas,
-            _selection_for_nac_modes(modes_selected, dominant_to_by_nac),
-        )
+        # Physical outgoing vectors in common lab axes. Optical indices are
+        # frozen at the laser frequency; the helper retains k0S/k0L per branch.
+        stokes_z_sign = 1.0 if collection_side == "substrate" else -1.0
+        return self._compute_nac_modes_photon_momenta(
+            G_total, raman_tensors_physical, frequencies_cm1, sigmas_cm1,
+            np.array([zeta_L_re, 0.0, qs_L]),
+            np.array([zeta_S_re, 0.0, stokes_z_sign * qs_S]),
+            eps_inf, laser_freq_cm1, modes_selected=modes_selected)
 
     def _make_nac_function(self, G_total, raman_tensors_physical, frequencies_cm1, sigmas_cm1,
                            modes_selected=None):
@@ -3628,6 +3636,7 @@ class CrystalScenarioTab(ScenarioTab):
                         incident_angle_rad=angle_of_incidence,
                         scatter_angle_rad=collection_angle_rad,
                         collection_side=collection_side,
+                        laser_freq_cm1=laser_freq_cm1,
                         modes_selected=modes_selected,
                     )
                     nac_freqs, nac_tensors, nac_sigmas, nac_selected = nac_result
