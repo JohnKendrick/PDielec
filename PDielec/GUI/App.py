@@ -395,7 +395,7 @@ class App(QMainWindow):
         scriptname = os.path.basename(scriptname)
         # If a script is used there are no prompts for overwriting files etc.
         self.notebook.overwriting = True
-        with open(scriptname) as fd:
+        with open(scriptname, encoding="utf-8") as fd:
             # lines = fd.readlines()
             script = fd.read()
             exec(script)

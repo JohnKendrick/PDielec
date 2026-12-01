@@ -822,6 +822,16 @@ notebook as ``self.notebook`` and the setting dictionaries of its tabs. A
 saved session records the chosen data and options; the display-only controls
 of auxiliary windows should be set in those windows when required.
 
+Saved file paths use forward slashes on Windows and are relative to the
+script's directory where possible. To transfer a session between Windows and
+Linux, copy the script and its data files while preserving their relative
+folder layout. The bundled materials database is located in the destination
+PDielec installation; custom databases must be copied with the data. Paths on
+a different Windows drive remain absolute and need editing after transfer.
+Strings are escaped as Python literals, including backslashes and quotes.
+Re-save older session scripts to apply this format, correcting any existing
+path escape issues before loading them.
+
 The :doc:`settings_reference` lists every tab's dictionary keys, accepted
 values and their effects, including settings available only through scripts.
 

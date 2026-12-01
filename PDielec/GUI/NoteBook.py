@@ -21,6 +21,7 @@ import psutil
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QApplication, QFileDialog, QMessageBox, QTabWidget, QVBoxLayout, QWidget
 
+import PDielec
 from PDielec import Calculator
 from PDielec.GUI.AnalysisTab import AnalysisTab
 from PDielec.GUI.CrystalScenarioTab import CrystalScenarioTab
@@ -33,6 +34,26 @@ from PDielec.GUI.SpreadSheetManager import SpreadSheetManager
 from PDielec.GUI.ViewerTab import ViewerTab
 
 logger = logging.getLogger(__name__)
+
+
+def _script_path(value, script_directory, base_directory="", path_module=os.path):
+    """Return a path relative to a saved script, using portable separators.
+
+    Relative source paths are resolved against their original base directory.
+    Paths on another Windows drive remain absolute because no relative path
+    exists. ``path_module`` allows Windows path handling independently of the
+    host platform.
+    """
+    if not value:
+        return value
+    absolute = path_module.abspath(path_module.join(base_directory, value))
+    try:
+        value = path_module.relpath(absolute, script_directory)
+    except ValueError:
+        value = absolute
+    if path_module.sep == "\\":
+        value = value.replace("\\", "/")
+    return value
 
 
 
@@ -442,7 +463,12 @@ class NoteBook(QWidget):
             logger.debug("Start:: print_settings, filename is blank")
             return
         logger.info(f"Current settings will be saved to {filename}")
-        with open(filename,"w") as fd:
+        script_directory = os.path.dirname(os.path.abspath(filename))
+        with open(filename,"w", encoding="utf-8") as fd:
+            print("# -*- coding: utf-8 -*-", file=fd)
+            print("import os", file=fd)
+            print("import PDielec", file=fd)
+            print("# Paths are relative to this script (pdgui runs it in its own directory).", file=fd)
             # Handle the special case of the first scenario
             print("#",file=fd)
             print("# Handle the special case of the first scenario",file=fd)
@@ -450,7 +476,9 @@ class NoteBook(QWidget):
             print('self.notebook.switch_scenario(0,scenarioType="'+self.scenarios[0].spectroscopy+'")',file=fd )
             print("#",file=fd)
             # Print settings of mainTab
-            self.print_tab_settings(self.mainTab, "mainTab",fd)
+            self.print_tab_settings(self.mainTab, "mainTab",fd, script_directory=script_directory)
+            data_directory = _script_path(os.path.abspath(self.mainTab.directory), script_directory)
+            print(f"tab.directory = os.path.abspath({data_directory!r})", file=fd)
             # Print settings of settingsTab
             self.print_tab_settings(self.settingsTab, "settingsTab",fd)
             print("tab.sigmas_cm1 =",self.settingsTab.sigmas_cm1,file=fd)
@@ -459,21 +487,23 @@ class NoteBook(QWidget):
             # Print settings of all scenarios
             for i,tab in enumerate(self.scenarios):
                 if i == 0:
-                    self.print_tab_settings(tab, f"scenarios[{i}]", fd, new_scenario = False)
+                    self.print_tab_settings(tab, f"scenarios[{i}]", fd, new_scenario = False,
+                                            script_directory=script_directory)
                 else:
-                    self.print_tab_settings(tab, f"scenarios[{i}]", fd, new_scenario = True)
+                    self.print_tab_settings(tab, f"scenarios[{i}]", fd, new_scenario = True,
+                                            script_directory=script_directory)
             # print analysis tab settings
             self.print_tab_settings(self.analysisTab, "analysisTab",fd)
             # print viewer tab settings
             self.print_tab_settings(self.viewerTab, "viewerTab",fd)
             # print fitter tab settings
-            self.print_tab_settings(self.fitterTab, "fitterTab",fd)
+            self.print_tab_settings(self.fitterTab, "fitterTab",fd, script_directory=script_directory)
             # print plotting tab settings
             self.print_tab_settings(self.plottingTab, "plottingTab",fd)
         logger.debug(f"Finished:: print_settings, filename= {filename}")
         return
 
-    def print_tab_settings(self,tab,title,fd,new_scenario = False):
+    def print_tab_settings(self,tab,title,fd,new_scenario = False, script_directory=None):
         """Print the configuration settings of a specified tab to a file descriptor.
 
         Parameters
@@ -486,6 +516,8 @@ class NoteBook(QWidget):
             An open file descriptor where the settings should be printed.
         new_scenario : bool, optional
             A flag indicating whether this is a new scenario, by default False.
+        script_directory : str, optional
+            Directory of the saved script, used to make file paths portable.
 
         Returns
         -------
@@ -510,15 +542,35 @@ class NoteBook(QWidget):
             if item == "Optical permittivity" and not tab.settings["Optical permittivity edited"]:
                     pass
             elif item == "Mass definition":
-                print("tab.settings['"+item+f"'] = '{tab.settings[item]}'",file=fd)
+                print(f"tab.settings[{item!r}] = {tab.settings[item]!r}",file=fd)
                 # Check to see if the mass_definition is gui, if so set all the masses
                 if tab.settings[item] == "gui":
                     for c in tab.masses_dictionary:
                         print("tab.masses_dictionary['"+c+"'] = ",tab.masses_dictionary[c],file=fd)
             else:
                 value = tab.settings[item]
-                if "str" in str(type(value)):
-                    print("tab.settings['"+item+f"'] = '{tab.settings[item]}'",file=fd)
+                if isinstance(value, str):
+                    expression = repr(value)
+                    if script_directory is not None and value:
+                        if title == "mainTab" and item in (
+                            "Output file name", "Excel file name", "Script file name",
+                        ):
+                            # Main-tab filenames are resolved against the data directory,
+                            # which is itself saved relative to the script.
+                            expression = repr(_script_path(
+                                value, os.path.abspath(self.mainTab.directory), self.mainTab.directory,
+                            ))
+                        elif item in ("Experimental file name", "Materials database"):
+                            default_database = os.path.join(os.path.dirname(PDielec.__file__), "MaterialsDataBase.xlsx")
+                            is_default_database = (
+                                item == "Materials database"
+                                and os.path.normcase(os.path.abspath(value)) == os.path.normcase(default_database)
+                            )
+                            if is_default_database:
+                                expression = "os.path.join(os.path.dirname(PDielec.__file__), 'MaterialsDataBase.xlsx')"
+                            else:
+                                expression = repr(_script_path(value, script_directory))
+                    print(f"tab.settings[{item!r}] = {expression}",file=fd)
                 else:
                     print("tab.settings['"+item+"'] = ", tab.settings[item],file=fd)
         logger.debug("Finished:: print_tab_settings")
